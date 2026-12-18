@@ -8,7 +8,7 @@ var CASE_PROS_CROSS_SHEET = "보철비교";
 var CASE_LATE_SHEET = "지각자";
 var CASE_LATE_HEADERS = ["출석번호", "학번", "이름", "구분", "마지막 전송 시각 (한국 시간)", "기준일 대비 일수"];
 var CASE_ORTHO_LAB_SHEET = "교정기공";
-var CASE_ORTHO_LAB_HEADERS = ["출석번호", "이름", "교정 기공 승인수 누적"];
+var CASE_ORTHO_LAB_HEADERS = ["출석번호", "이름", "교정 기공 승인수 누적", "교정 기공 점수 합계"];
 var CASE_SUBMISSION_CHECK_SHEET = "전송확인";
 // 학생용 파일은 앞의 3열만 가져간다. 학번(D)은 수식 조회용이라 내보내지 않는다.
 var CASE_SUBMISSION_CHECK_HEADERS = ["번호", "이름", "최신 유폴 인증 전송일시", "학번"];
@@ -535,22 +535,24 @@ function case_updateSubmissionCheckSheet_(spreadsheet) {
   if (sheet.isSheetHidden()) sheet.showSheet();
 }
 
-// 교정과 기공 메뉴의 모든 항목을 학생별로 합산한다. 항목 목록은 마스터항목을 따른다.
+// 교정과 기공 메뉴의 모든 항목을 학생별로 합산한다(승인수·점수). 항목 목록은 마스터항목을 따른다.
 function case_orthoLabRows_(roster, masterRows, latestByKey) {
   var targets = masterRows.filter(function (row) {
     return String(row[2]).trim() === "교정과" && String(row[3]).trim() === "기공";
   }).map(function (row) { return [row[1], row[2], row[3], row[4]].join("|"); }).join("\n");
   return roster.map(function (student) {
     var aggregated = case_aggregateUfolio_({ ufolioTargets: targets, measurement: "승인수", aggregation: "SUM" }, latestByKey, student.studentId);
+    var score = aggregated.metrics["점수"];
     return {
       attendanceNo: student.attendanceNo,
       name: student.name,
       approved: aggregated.targetFound ? Number(aggregated.value || 0) : "미인증",
+      score: !aggregated.targetFound ? "미인증" : score === "안받음" ? "안받음" : Number(score || 0),
     };
   });
 }
 
-// N은 B2 한 칸에 직접 입력한다. 동기화는 3행 아래만 다시 쓰므로 N이 지워지지 않고,
+// 승인수 N은 B2, 점수 N은 D2 한 칸에 직접 입력한다. 동기화는 3행 아래만 다시 쓰므로 N이 지워지지 않고,
 // 색은 조건부서식이라 N을 바꾸는 즉시 다시 칠해진다.
 function case_updateOrthoLabSheet_(spreadsheet) {
   var rows = case_orthoLabRows_(
@@ -567,18 +569,23 @@ function case_updateOrthoLabSheet_(spreadsheet) {
   sheet.getRange(2, 2).setBackground("#FFF2CC").setDataValidation(
     SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).build(),
   );
-  sheet.getRange(2, 3).setValue("승인수가 N과 같으면 초록, 다르면 노랑").setFontColor("#666666");
+  sheet.getRange(2, 3).setValue("점수 N 입력").setFontWeight("bold").setBackground("#D9EAF7");
+  sheet.getRange(2, 4).setBackground("#FFF2CC").setDataValidation(
+    SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).build(),
+  );
   sheet.getRange(3, 1, 1, width).setValues([CASE_ORTHO_LAB_HEADERS]).setBackground("#2F75B5").setFontColor("#FFFFFF").setFontWeight("bold").setHorizontalAlignment("center");
   sheet.getRange(4, 1, bodyRows, width).clearContent();
   if (rows.length) {
-    sheet.getRange(4, 1, rows.length, width).setValues(rows.map(function (row) { return [row.attendanceNo, row.name, row.approved]; }));
+    sheet.getRange(4, 1, rows.length, width).setValues(rows.map(function (row) { return [row.attendanceNo, row.name, row.approved, row.score]; }));
   }
+  // 행 전체 한 색: 승인수가 N과 다르거나 점수가 점수 N 미만(미인증 포함)이면 노랑,
+  // 둘 다 통과하면 초록. 비워 둔 N은 그 조건을 검사하지 않고, 둘 다 비면 색이 없다.
   var body = sheet.getRange(4, 1, Math.max(1, rows.length), width);
   sheet.setConditionalFormatRules([
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($B$2<>"",$C4=$B$2)').setBackground("#E2F0D9").setRanges([body]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($B$2<>"",$C4<>$B$2)').setBackground("#FFF2CC").setRanges([body]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=OR(AND($B$2<>"",$C4<>$B$2),AND($D$2<>"",OR(NOT(ISNUMBER($D4)),$D4<$D$2)))').setBackground("#FFF2CC").setRanges([body]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND(OR($B$2<>"",$D$2<>""),OR($B$2="",$C4=$B$2),OR($D$2="",AND(ISNUMBER($D4),$D4>=$D$2)))').setBackground("#E2F0D9").setRanges([body]).build(),
   ]);
-  [90, 110, 250].forEach(function (pixels, index) { sheet.setColumnWidth(index + 1, pixels); });
+  [90, 110, 190, 190].forEach(function (pixels, index) { sheet.setColumnWidth(index + 1, pixels); });
   sheet.setFrozenRows(3);
   sheet.setHiddenGridlines(true);
   if (sheet.isSheetHidden()) sheet.showSheet();
