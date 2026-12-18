@@ -48,9 +48,9 @@ function workbook() {
     마스터항목: sheetStub([Array(8).fill("h"), lab("Active plate"), lab("기타"), ["Y", PRACTICE, "교정과", "Total Case", "Total Case(신환)", "", "", ""]]),
     RAW: sheetStub([
       Array(14).fill("h"),
-      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "기공", "Active plate", 2, 0, 0, "", 1],
-      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "기공", "기타", 3, 0, 0, "", 0],
-      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "Total Case", "Total Case(신환)", 9, 0, 0, "", 0],
+      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "기공", "Active plate", 2, 0, 10, "10", 1],
+      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "기공", "기타", 3, 0, 5.5, "5.5", 0],
+      ["2026-10-01", "t", 1, "id-1", "학생하나", PRACTICE, "교정과", "Total Case", "Total Case(신환)", 9, 0, 99, "99", 0],
     ]),
   };
   return { sheets, getSheetByName: (name) => sheets[name], insertSheet: (name) => (sheets[name] = sheetStub()) };
@@ -116,7 +116,7 @@ test("prosthodontic comparison rows follow the status sheet order and only compl
   assert.equal(result.prosCrossRows.find((row) => row.label === "가철 누적").leftValue, 5);
 });
 
-test("ortho lab sheet sums only lab items per student, keeps N, and colors against B2", () => {
+test("ortho lab sheet sums lab counts and scores per student, keeps both N, and colors against B2 and D2", () => {
   const context = load();
   context.SpreadsheetApp = {
     newDataValidation: () => new Proxy({}, { get: (_, key, self) => () => self }),
@@ -125,15 +125,22 @@ test("ortho lab sheet sums only lab items per student, keeps N, and colors again
   const spreadsheet = workbook();
   context.case_updateOrthoLabSheet_(spreadsheet);
   const sheet = spreadsheet.sheets.교정기공;
-  assert.deepEqual(sheet.rows[3], [1, "학생하나", 5]); // Total Case 9는 제외, 미승인 1도 제외
-  assert.deepEqual(sheet.rows[4], [2, "학생둘", "미인증"]);
-  assert.deepEqual(Array.from(sheet.rules), ['=AND($B$2<>"",$C4=$B$2)', '=AND($B$2<>"",$C4<>$B$2)']);
+  assert.deepEqual(sheet.rows[2], ["출석번호", "이름", "교정 기공 승인수 누적", "교정 기공 점수 합계"]);
+  assert.deepEqual(sheet.rows[3], [1, "학생하나", 5, 15.5]); // Total Case(승인 9·점수 99)는 제외, 미승인 1도 제외
+  assert.deepEqual(sheet.rows[4], [2, "학생둘", "미인증", "미인증"]);
+  // 행 전체 한 색: 승인수 N 불일치 또는 점수 N 미만이면 노랑, 둘 다 통과해야 초록.
+  assert.deepEqual(Array.from(sheet.rules), [
+    '=OR(AND($B$2<>"",$C4<>$B$2),AND($D$2<>"",OR(NOT(ISNUMBER($D4)),$D4<$D$2)))',
+    '=AND(OR($B$2<>"",$D$2<>""),OR($B$2="",$C4=$B$2),OR($D$2="",AND(ISNUMBER($D4),$D4>=$D$2)))',
+  ]);
   sheet.rows[1][1] = 5;
+  sheet.rows[1][3] = 20;
   spreadsheet.sheets.학생명단.rows.pop();
   context.case_updateOrthoLabSheet_(spreadsheet);
-  assert.equal(sheet.rows[1][1], 5, "동기화해도 입력한 N은 유지된다");
-  assert.deepEqual(sheet.rows[3], [2, "학생둘", "미인증"]);
-  assert.deepEqual(sheet.rows[4], ["", "", ""], "빠진 학생 행은 지워진다");
+  assert.equal(sheet.rows[1][1], 5, "동기화해도 입력한 승인수 N은 유지된다");
+  assert.equal(sheet.rows[1][3], 20, "동기화해도 입력한 점수 N은 유지된다");
+  assert.deepEqual(sheet.rows[3], [2, "학생둘", "미인증", "미인증"]);
+  assert.deepEqual(sheet.rows[4], ["", "", "", ""], "빠진 학생 행은 지워진다");
 });
 
 test("submission check lists every student in number order with a live formula and exports no student id in A:C", () => {
