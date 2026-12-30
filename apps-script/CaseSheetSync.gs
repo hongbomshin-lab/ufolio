@@ -535,6 +535,28 @@ function case_updateSubmissionCheckSheet_(spreadsheet) {
   if (sheet.isSheetHidden()) sheet.showSheet();
 }
 
+// 학생용 파일의 IMPORTRANGE가 동기화 뒤 예전 값에 멈춘 적이 있어(2026-12-30), 동기화마다 새로 읽게 한다.
+// 같은 범위를 다시 넣으면 캐시된 값이 나오므로 끝 행을 하나씩 늘려 매번 다른 범위로 바꾼다.
+// 학생용 파일 문제로 전체 동기화가 실패하면 안 되므로 오류는 기록만 한다.
+function case_refreshStudentFile_(spreadsheet) {
+  try {
+    var url = String(sys_getSettings_(spreadsheet).SUBMISSION_CHECK_URL || "").trim();
+    if (!url) return;
+    var source = spreadsheet.getSheetByName(CASE_SUBMISSION_CHECK_SHEET);
+    var firstEnd = source.getLastRow();
+    SpreadsheetApp.flush(); // 방금 쓴 전송확인이 반영된 뒤에 읽어 가게 한다.
+    var cell = SpreadsheetApp.openById(case_parseSpreadsheetId_(url)).getSheetByName(CASE_SUBMISSION_CHECK_SHEET).getRange(1, 1);
+    var formula = cell.getFormula();
+    if (!/^=IMPORTRANGE\(/i.test(formula)) return;
+    var previous = /!A1:C(\d+)"/.exec(formula);
+    var end = previous ? Number(previous[1]) + 1 : firstEnd;
+    if (end < firstEnd || end > source.getMaxRows()) end = firstEnd;
+    cell.setFormula('=IMPORTRANGE("' + spreadsheet.getId() + '","' + CASE_SUBMISSION_CHECK_SHEET + "!A1:C" + end + '")');
+  } catch (error) {
+    console.warn("학생용 전송 확인 파일 갱신 실패: " + String(error.message || error));
+  }
+}
+
 // 교정과 기공 메뉴의 모든 항목을 학생별로 합산한다(승인수·점수). 항목 목록은 마스터항목을 따른다.
 function case_orthoLabRows_(roster, masterRows, latestByKey) {
   var targets = masterRows.filter(function (row) {
@@ -715,6 +737,31 @@ function case_liveServices_(spreadsheet) {
   };
 }
 
+// 필터로 숨은 행에는 배경색과 날짜 값이 쓰이지 않아, 값은 최신인데 색은 예전 그대로 남는다.
+// 쓰는 동안만 모든 시트의 필터 조건을 풀고, 돌려준 함수를 부르면 원래 조건을 되돌린다.
+function case_suspendFilters_(spreadsheet) {
+  var saved = [];
+  spreadsheet.getSheets().forEach(function (sheet) {
+    var filter = sheet.getFilter();
+    if (!filter) return;
+    var first = filter.getRange().getColumn();
+    for (var column = first; column < first + filter.getRange().getNumColumns(); column += 1) {
+      var criteria = filter.getColumnFilterCriteria(column);
+      if (!criteria) continue;
+      saved.push({ sheet: sheet, column: column, criteria: criteria });
+      filter.removeColumnFilterCriteria(column);
+    }
+  });
+  if (saved.length) SpreadsheetApp.flush();
+  return function () {
+    if (saved.length) SpreadsheetApp.flush();
+    saved.forEach(function (entry) {
+      var filter = entry.sheet.getFilter(); // 쓰는 도중 필터를 새로 만드는 시트가 있어 다시 찾는다.
+      if (filter) filter.setColumnFilterCriteria(entry.column, entry.criteria);
+    });
+  };
+}
+
 function refreshIntegratedData() {
   // 1단계(잠금 없음): 로컬 시트를 읽고 외부 원본 14곳을 순회하며 비교 결과를 계산한다.
   // 이 구간이 몇 분씩 걸리므로 잠금을 잡지 않아야 학생 제출(doPost)이 막히지 않는다.
@@ -726,7 +773,9 @@ function refreshIntegratedData() {
   // 2단계(잠금): 결과를 시트에 쓰는 짧은 구간만 잠근다. 제출 처리 뒤에 순서대로 실행된다.
   var lock = LockService.getScriptLock();
   lock.waitLock(120000);
+  var restoreFilters = function () {};
   try {
+    restoreFilters = case_suspendFilters_(spreadsheet);
     case_replaceOutput_(spreadsheet.getSheetByName(CASE_SNAPSHOT_SHEET), CASE_SNAPSHOT_HEADERS, result.snapshotRows.map(case_snapshotArray_));
     case_replaceOutput_(spreadsheet.getSheetByName(CASE_UFOLIO_LATEST_SHEET), RAW_HEADERS, latestRows);
     var comparisonSheet = spreadsheet.getSheetByName(CASE_COMPARISON_SHEET);
@@ -759,10 +808,16 @@ function refreshIntegratedData() {
     case_updateOrthoLabSheet_(spreadsheet);
     case_updateSubmissionCheckSheet_(spreadsheet);
     dash_updateDashboard_(spreadsheet);
-    return result;
   } finally {
-    lock.releaseLock();
+    try {
+      restoreFilters();
+    } finally {
+      lock.releaseLock();
+    }
   }
+  // 다른 파일을 여는 작업이라 느릴 수 있어, 학생 제출을 막지 않도록 잠금을 푼 뒤에 한다.
+  case_refreshStudentFile_(spreadsheet);
+  return result;
 }
 
 // 비교결과 행 색: 미인증=연빨강, 측정값 기준 현황값과 불일치=노랑, 일치=연초록.
@@ -856,6 +911,11 @@ function validateCaseConnections() {
       diagnostics.push([new Date(), connection.sourceKey, "", "원본오류", message]);
     }
   });
-  case_updateConnectionStatuses_(spreadsheet, results);
-  case_replaceOutput_(spreadsheet.getSheetByName(CASE_DIAGNOSTIC_SHEET), CASE_DIAGNOSTIC_HEADERS, diagnostics);
+  var restoreFilters = case_suspendFilters_(spreadsheet);
+  try {
+    case_updateConnectionStatuses_(spreadsheet, results);
+    case_replaceOutput_(spreadsheet.getSheetByName(CASE_DIAGNOSTIC_SHEET), CASE_DIAGNOSTIC_HEADERS, diagnostics);
+  } finally {
+    restoreFilters();
+  }
 }
